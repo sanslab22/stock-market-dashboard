@@ -68,6 +68,16 @@ refreshes the chart every two seconds. Chart 2 shows percentage change since
 market open; Chart 3 plots one-minute close prices relative to the 9:30 open.
 The portfolio panel is a placeholder.
 
+Start the API, mock-data streamer, and frontend together from the repository
+root:
+
+```bash
+./start_dashboard.sh
+```
+
+Press `Ctrl+C` to stop all three. To accelerate mock playback, run
+`STREAM_INTERVAL=1 ./start_dashboard.sh`.
+
 Run the local CSV API from the repository root in one terminal:
 
 ```bash
