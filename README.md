@@ -78,6 +78,15 @@ root:
 Press `Ctrl+C` to stop all three. To accelerate mock playback, run
 `STREAM_INTERVAL=1 ./start_dashboard.sh`.
 
+On Windows PowerShell, run:
+
+```powershell
+.\start_dashboard.ps1
+```
+
+For one-second mock playback, set `$env:STREAM_INTERVAL = "1"` before running
+the script.
+
 Run the local CSV API from the repository root in one terminal:
 
 ```bash
