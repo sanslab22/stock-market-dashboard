@@ -11,7 +11,7 @@ from unittest.mock import patch
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR / "scripts"))
 
-import scrape_52_week_high as scraper
+import fetch_yfinance_stock_data as scraper
 
 RUN_SECONDS = 60
 
@@ -29,9 +29,7 @@ class SessionClock(datetime):
 
 def main() -> int:
     now = datetime.now(scraper.EASTERN)
-    SessionClock.session_start = (
-        scraper.next_market_open(now) + timedelta(minutes=30)
-    )
+    SessionClock.session_start = now
     SessionClock.real_start = time.monotonic()
     deadline = SessionClock.real_start + RUN_SECONDS
 
@@ -47,14 +45,14 @@ def main() -> int:
             raise KeyboardInterrupt
 
     print(
-        "Running scrape_52_week_high.py's live loop for about 1 minute with "
-        "simulated weekday market hours. Output is temporary.",
+        "Running fetch_yfinance_stock_data.py's live loop for about 1 minute with "
+        "a simulated capture clock. Paired outputs are temporary.",
         flush=True,
     )
     with tempfile.TemporaryDirectory(prefix="yfinance-live-smoke-") as temp_dir:
         output = Path(temp_dir) / "live-smoke.csv"
         arguments = [
-            "scrape_52_week_high.py",
+            "fetch_yfinance_stock_data.py",
             "--tickers",
             str(BACKEND_DIR / "config" / "filterTicker.json"),
             "--output",

@@ -1,11 +1,11 @@
-"""Export Yahoo Finance screener data for a JSON ticker watchlist."""
+"""Fetch Yahoo Finance stock data for a JSON ticker watchlist."""
 
 import argparse
 import csv
 import json
 import sys
 import time
-from datetime import datetime, time as datetime_time, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,10 +17,8 @@ PAGE_SIZE = 250
 MAX_PAGES = 100
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 TICKER_CONFIG = BACKEND_DIR / "config" / "filterTicker.json"
-DEFAULT_OUTPUT = BACKEND_DIR / "data" / "52_week_high.csv"
+DEFAULT_OUTPUT_DIR = BACKEND_DIR / "data" / "yfinance"
 EASTERN = ZoneInfo("America/New_York")
-SESSION_OPEN = datetime_time(9, 30)
-SESSION_CLOSE = datetime_time(16, 0)
 CSV_FIELDS = [
     "DateTime",
     "Symbol",
@@ -53,12 +51,18 @@ def parse_args() -> argparse.Namespace:
         default=TICKER_CONFIG,
         help="JSON file containing a symbols array",
     )
-    parser.add_argument(
+    output_group = parser.add_mutually_exclusive_group()
+    output_group.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Directory for timestamped output CSVs",
+    )
+    output_group.add_argument(
         "-o",
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help="CSV output path",
+        help="Override the 10-second CSV path; its 1-minute companion is created beside it",
     )
     parser.add_argument(
         "--interval",
@@ -79,40 +83,6 @@ def parse_args() -> argparse.Namespace:
 
 def normalize_symbol(symbol: str) -> str:
     return symbol.strip().upper().replace(".", "-")
-
-
-def is_market_open(now: datetime) -> bool:
-    local_now = now.astimezone(EASTERN)
-    return (
-        local_now.weekday() < 5
-        and SESSION_OPEN <= local_now.time() < SESSION_CLOSE
-    )
-
-
-def next_market_open(now: datetime) -> datetime:
-    local_now = now.astimezone(EASTERN)
-    next_date = local_now.date()
-    if local_now.weekday() < 5 and local_now.time() < SESSION_OPEN:
-        return datetime.combine(next_date, SESSION_OPEN, tzinfo=EASTERN)
-
-    next_date += timedelta(days=1)
-    while next_date.weekday() >= 5:
-        next_date += timedelta(days=1)
-    return datetime.combine(next_date, SESSION_OPEN, tzinfo=EASTERN)
-
-
-def wait_until_market_open() -> None:
-    now = datetime.now(EASTERN)
-    if is_market_open(now):
-        return
-
-    opening = next_market_open(now)
-    wait_seconds = max(0, (opening - now).total_seconds())
-    print(
-        f"Outside market hours; waiting until {opening:%Y-%m-%d %H:%M:%S} ET.",
-        flush=True,
-    )
-    time.sleep(wait_seconds)
 
 
 def load_symbols(path: Path) -> dict[str, str]:
@@ -136,8 +106,28 @@ def load_symbols(path: Path) -> dict[str, str]:
     return symbols
 
 
+def get_output_paths(
+    session_started_at: datetime,
+    output_dir: Path = DEFAULT_OUTPUT_DIR,
+    output: Path | None = None,
+) -> tuple[Path, Path]:
+    if output is not None:
+        suffix = output.suffix or ".csv"
+        minute_output = output.with_name(f"{output.stem}_1min{suffix}")
+        return output, minute_output
+
+    timestamp = session_started_at.strftime("%Y-%m-%d_%H-%M-%S_%f")
+    ten_second_output = (
+        output_dir / f"{timestamp}_America_Top_Manufacturers_10sec.csv"
+    )
+    one_minute_output = (
+        output_dir / f"{timestamp}_America_Top_Manufacturers_1min.csv"
+    )
+    return ten_second_output, one_minute_output
+
+
 def fetch_quotes(
-    requested_symbols: set[str], market_close: datetime
+    requested_symbols: set[str],
 ) -> tuple[dict[str, dict[str, object]], int, set[str]]:
     query = EquityQuery("and", [
         EquityQuery("eq", ["region", "us"]),
@@ -149,8 +139,6 @@ def fetch_quotes(
     total = 0
 
     while page_count < MAX_PAGES:
-        if datetime.now(EASTERN) >= market_close:
-            raise RuntimeError("Market closed before the screener scan completed.")
         result = yf.screen(
             query,
             offset=offset,
@@ -210,8 +198,22 @@ def format_compact_number(value: object) -> str:
     return f"{int(number):,}"
 
 
+def format_market_datetime(value: object, symbol: str) -> str:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise RuntimeError(
+            f"Yahoo Finance did not provide a valid regularMarketTime for {symbol}."
+        )
+    try:
+        published_at = datetime.fromtimestamp(value, tz=EASTERN)
+    except (OverflowError, OSError, ValueError) as error:
+        raise RuntimeError(
+            f"Yahoo Finance provided an invalid regularMarketTime for {symbol}."
+        ) from error
+    return published_at.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
 def rows_for_symbols(
-    symbols: dict[str, str], quotes: dict[str, dict[str, object]], captured_at: str
+    symbols: dict[str, str], quotes: dict[str, dict[str, object]]
 ) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     for yahoo_symbol, requested_symbol in symbols.items():
@@ -220,7 +222,10 @@ def rows_for_symbols(
             continue
         rows.append(
             {
-                "DateTime": captured_at,
+                "DateTime": format_market_datetime(
+                    quote.get("regularMarketTime"),
+                    requested_symbol,
+                ),
                 "Symbol": requested_symbol,
                 "Name": str(quote.get("shortName") or quote.get("longName") or "--"),
                 "Price": format_decimal(quote.get("regularMarketPrice")),
@@ -251,6 +256,7 @@ def rows_for_symbols(
 
 
 def write_csv(output: Path, rows: list[dict[str, str]]) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
     has_existing_rows = output.exists() and output.stat().st_size > 0
     if has_existing_rows:
         with output.open("r", newline="", encoding="utf-8-sig") as csv_file:
@@ -269,24 +275,33 @@ def write_csv(output: Path, rows: list[dict[str, str]]) -> None:
         writer.writerows(rows)
 
 
-def update_csv(symbols: dict[str, str], output: Path) -> None:
-    started_at = datetime.now(EASTERN)
-    if not is_market_open(started_at):
-        raise RuntimeError("The market is closed; no data was captured.")
-    market_close = datetime.combine(started_at.date(), SESSION_CLOSE, tzinfo=EASTERN)
-    quotes, page_count, missing = fetch_quotes(set(symbols), market_close)
+def update_csv(
+    symbols: dict[str, str],
+    ten_second_output: Path,
+    one_minute_output: Path,
+    last_minute_bucket: str | None,
+) -> str:
+    quotes, page_count, missing = fetch_quotes(set(symbols))
     capture_time = datetime.now(EASTERN)
-    if capture_time >= market_close:
-        raise RuntimeError("Market closed before the snapshot could be appended.")
     captured_at = capture_time.strftime("%Y-%m-%d %H:%M:%S.%f")
-    rows = rows_for_symbols(symbols, quotes, captured_at)
+    rows = rows_for_symbols(symbols, quotes)
     if not rows:
         raise RuntimeError("Yahoo Finance returned no quotes for the listed tickers.")
-    write_csv(output, rows)
+    write_csv(ten_second_output, rows)
+
+    minute_bucket = capture_time.strftime("%Y-%m-%d %H:%M %z")
+    if last_minute_bucket is None or minute_bucket > last_minute_bucket:
+        write_csv(one_minute_output, rows)
+        print(
+            f"Included snapshot in the 1-minute file {one_minute_output}.",
+            flush=True,
+        )
+        last_minute_bucket = minute_bucket
 
     print(
         f"Saved data for {len(rows)} of {len(symbols)} tickers from "
-        f"{page_count} screener pages to {output} (captured {captured_at})",
+        f"{page_count} screener pages to {ten_second_output} "
+        f"(fetched {captured_at})",
         flush=True,
     )
     if missing:
@@ -295,6 +310,7 @@ def update_csv(symbols: dict[str, str], output: Path) -> None:
             file=sys.stderr,
             flush=True,
         )
+    return last_minute_bucket
 
 
 def main() -> int:
@@ -306,21 +322,35 @@ def main() -> int:
         return 1
 
     try:
+        session_started_at = datetime.now(EASTERN)
+        ten_second_output, one_minute_output = get_output_paths(
+            session_started_at,
+            args.output_dir,
+            args.output,
+        )
+        last_minute_bucket = None
         if args.once:
-            wait_until_market_open()
-            update_csv(symbols, args.output)
+            update_csv(
+                symbols,
+                ten_second_output,
+                one_minute_output,
+                last_minute_bucket,
+            )
             return 0
 
         print(
-            f"Refreshing every {args.interval:g} seconds during weekday market "
-            "hours (9:30 a.m.–4:00 p.m. ET); press Ctrl+C to stop. "
-            "Each refresh appends to the output CSV.",
+            f"Refreshing every {args.interval:g} seconds; press Ctrl+C to stop. "
+            f"Appending 1-minute snapshots to {one_minute_output}.",
             flush=True,
         )
         while True:
-            wait_until_market_open()
             try:
-                update_csv(symbols, args.output)
+                last_minute_bucket = update_csv(
+                    symbols,
+                    ten_second_output,
+                    one_minute_output,
+                    last_minute_bucket,
+                )
             except (OSError, RuntimeError, YFException) as exc:
                 print(f"Refresh failed; will retry: {exc}", file=sys.stderr, flush=True)
             pause(args.interval)
