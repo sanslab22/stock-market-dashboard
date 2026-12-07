@@ -7,3 +7,4 @@ __pycache__
 .vite
 backend/tests/__pycache__
 backend/data
+stock-market-dashboard-venv
