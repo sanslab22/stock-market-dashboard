@@ -195,8 +195,8 @@ class MarketDataHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", 8000), MarketDataHandler)
-    print("Serving local market data API at http://127.0.0.1:8000")
+    server = ThreadingHTTPServer(("127.0.0.1", 8010), MarketDataHandler)
+    print("Serving local market data API at http://127.0.0.1:8010")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
