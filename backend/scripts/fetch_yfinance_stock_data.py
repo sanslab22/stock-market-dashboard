@@ -118,10 +118,10 @@ def get_output_paths(
 
     timestamp = session_started_at.strftime("%Y-%m-%d_%H-%M-%S_%f")
     ten_second_output = (
-        output_dir / f"{timestamp}_America_Top_Manufacturers_10sec.csv"
+        output_dir / f"{timestamp}_10sec.csv"
     )
     one_minute_output = (
-        output_dir / f"{timestamp}_America_Top_Manufacturers_1min.csv"
+        output_dir / f"{timestamp}_1min.csv"
     )
     return ten_second_output, one_minute_output
 

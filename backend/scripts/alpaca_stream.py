@@ -13,14 +13,17 @@ from alpaca.data.live import StockDataStream
 from dotenv import load_dotenv
 
 
-ROOT_DIR = Path(__file__).resolve().parent
-TICKER_FILE = ROOT_DIR / "backend" / "config" / "filterTicker.json"
-DATA_DIR = ROOT_DIR / "backend" / "data" / "alpaca"
+SCRIPT_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = SCRIPT_DIR.parent
+REPO_DIR = BACKEND_DIR.parent
+TICKER_FILE = BACKEND_DIR / "config" / "filterTicker.json"
+DATA_DIR = BACKEND_DIR / "data" / "alpaca"
+ENV_FILE = REPO_DIR / ".env"
 REFRESH_SECONDS = 10
 MAX_SYMBOLS = 30
 CSV_FIELDS = ["DateTime", "Symbol", "Open"]
 
-load_dotenv(ROOT_DIR / ".env")
+load_dotenv(ENV_FILE)
 
 prices: dict[str, dict[str, object | None]] = {}
 data_lock = threading.Lock()

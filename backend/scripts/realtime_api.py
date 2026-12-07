@@ -44,8 +44,14 @@ FETCH_SCRIPTS = (
             str(YFINANCE_DATA_DIR),
         ],
     ),
-    ("Alpaca", [sys.executable, str(REPO_DIR / "alpaca_stream.py")]),
-    ("Finnhub", [sys.executable, str(REPO_DIR / "finnhub_stream.py")]),
+    (
+        "Alpaca",
+        [sys.executable, str(BACKEND_DIR / "scripts" / "alpaca_stream.py")],
+    ),
+    (
+        "Finnhub",
+        [sys.executable, str(BACKEND_DIR / "scripts" / "finnhub_stream.py")],
+    ),
 )
 MOCK_STREAM_COMMAND = [
     sys.executable,

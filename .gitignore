@@ -6,3 +6,4 @@ backend/scripts/__pycache__
 __pycache__
 .vite
 backend/tests/__pycache__
+backend/data
