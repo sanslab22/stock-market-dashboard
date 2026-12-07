@@ -2,55 +2,43 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import useSWR from 'swr'
 import { DashboardIcon } from './components/DashboardIcon'
 import {
-  createChartSeries,
   createMarketOpenSeries,
-  TIMEFRAMES,
-  type MarketDataResponse,
-  type OneMinuteMarketDataResponse,
-  type Timeframe,
+  createOneMinuteChartSeries,
+  type PriceSnapshotResponse,
 } from './data/marketData'
 import './App.css'
 
-const MARKET_DATA_URL = '/api/fastest-upward-movers'
-const ONE_MINUTE_MARKET_DATA_URL = '/api/one-minute-market-data'
-type PanelId = 'performance' | 'chart-2' | 'chart-3' | 'portfolio'
-
-function isMarketDataResponse(value: unknown): value is MarketDataResponse {
-  if (
-    typeof value !== 'object' ||
-    value === null ||
-    !('currentTime' in value) ||
-    typeof value.currentTime !== 'number' ||
-    !('rows' in value) ||
-    !Array.isArray(value.rows)
-  ) {
-    return false
-  }
-
-  return value.rows.every(
-    (row) =>
-      typeof row === 'object' &&
-      row !== null &&
-      'symbol' in row &&
-      typeof row.symbol === 'string' &&
-      'price' in row &&
-      typeof row.price === 'number' &&
-      'change5m' in row &&
-      typeof row.change5m === 'number' &&
-      'change15m' in row &&
-      typeof row.change15m === 'number' &&
-      'change30m' in row &&
-      typeof row.change30m === 'number' &&
-      'change60m' in row &&
-      typeof row.change60m === 'number' &&
-      'dateTime' in row &&
-      typeof row.dateTime === 'string',
-  )
+const INCLUDE_OUTSIDE_SESSION =
+  import.meta.env.VITE_INCLUDE_OUTSIDE_SESSION === '1'
+const USE_MOCK_DATA = import.meta.env.VITE_USE_MOCK_DATA === '1'
+const DATA_PROVIDERS = [
+  { id: 'yfinance', label: 'yfinance' },
+  { id: 'alpaca', label: 'Alpaca' },
+  { id: 'finhub', label: 'Finhub' },
+] as const
+type DataProvider = (typeof DATA_PROVIDERS)[number]['id']
+type PanelId = 'chart-2' | 'chart-3' | 'portfolio'
+const PROVIDER_ENDPOINTS: Record<
+  DataProvider,
+  { marketOpen: string; oneMinute: string }
+> = {
+  yfinance: {
+    marketOpen: '/api/yfinance/market-open',
+    oneMinute: '/api/yfinance/one-minute',
+  },
+  alpaca: {
+    marketOpen: '/api/alpaca/market-open',
+    oneMinute: '/api/alpaca/one-minute',
+  },
+  finhub: {
+    marketOpen: '/api/finhub/market-open',
+    oneMinute: '/api/finhub/one-minute',
+  },
 }
 
-function isOneMinuteMarketDataResponse(
+function isPriceSnapshotResponse(
   value: unknown,
-): value is OneMinuteMarketDataResponse {
+): value is PriceSnapshotResponse {
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -62,56 +50,42 @@ function isOneMinuteMarketDataResponse(
         row !== null &&
         'symbol' in row &&
         typeof row.symbol === 'string' &&
+        'name' in row &&
+        typeof row.name === 'string' &&
         'dateTime' in row &&
         typeof row.dateTime === 'string' &&
         'open' in row &&
         typeof row.open === 'number' &&
-        Number.isFinite(row.open) &&
-        'close' in row &&
-        typeof row.close === 'number' &&
-        Number.isFinite(row.close),
+        Number.isFinite(row.open),
     )
   )
 }
 
-async function fetchMarketData(url: string): Promise<MarketDataResponse> {
-  const response = await fetch(url)
-  let payload: unknown
-  try {
-    payload = await response.json()
-  } catch {
-    throw new Error(`Market data API returned invalid JSON (${response.status}).`)
+function formatUpdatedTime(dateTime: string | undefined) {
+  if (!dateTime) {
+    return undefined
   }
 
-  if (!response.ok) {
-    const message =
-      typeof payload === 'object' &&
-      payload !== null &&
-      'error' in payload &&
-      typeof payload.error === 'string'
-        ? payload.error
-        : response.statusText
-    throw new Error(message || `Market data request failed (${response.status}).`)
-  }
-
-  if (!isMarketDataResponse(payload)) {
-    throw new Error('Market data API returned an unexpected response.')
-  }
-
-  return payload
+  const timestamp = Date.parse(dateTime)
+  return Number.isFinite(timestamp)
+    ? new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+      }).format(new Date(timestamp))
+    : undefined
 }
 
-async function fetchOneMinuteMarketData(
+async function fetchPriceSnapshotData(
   url: string,
-): Promise<OneMinuteMarketDataResponse> {
+  chartLabel: string,
+): Promise<PriceSnapshotResponse> {
   const response = await fetch(url)
   let payload: unknown
   try {
     payload = await response.json()
   } catch {
-    throw new Error(
-      `One-minute market data API returned invalid JSON (${response.status}).`,
-    )
+    throw new Error(`${chartLabel} API returned invalid JSON (${response.status}).`)
   }
 
   if (!response.ok) {
@@ -123,22 +97,43 @@ async function fetchOneMinuteMarketData(
         ? payload.error
         : response.statusText
     throw new Error(
-      message || `One-minute market data request failed (${response.status}).`,
+      message || `${chartLabel} request failed (${response.status}).`,
     )
   }
 
-  if (!isOneMinuteMarketDataResponse(payload)) {
-    throw new Error('One-minute market data API returned an unexpected response.')
+  if (!isPriceSnapshotResponse(payload)) {
+    throw new Error(`${chartLabel} API returned an unexpected response.`)
   }
 
   return payload
 }
 
-const PerformanceChart = lazy(() =>
-  import('./components/PerformanceChart').then((module) => ({
-    default: module.PerformanceChart,
-  })),
-)
+function getMockChartMessage({
+  error,
+  isLoading,
+  hasRows,
+  hasPoints,
+}: {
+  error: Error | undefined
+  isLoading: boolean
+  hasRows: boolean
+  hasPoints: boolean
+}) {
+  if (error) {
+    return `Mock data unavailable: ${error.message}`
+  }
+  if (isLoading) {
+    return 'Starting generated mock data...'
+  }
+  if (hasPoints) {
+    return 'Displaying generated mock market data for testing.'
+  }
+  if (hasRows) {
+    return 'Mock data is available, but this chart only plots regular-session samples (9:30 AM–4:00 PM ET). Use --include-outside-session to show out-of-session samples.'
+  }
+  return 'Waiting for generated mock data...'
+}
+
 const MarketOpenChart = lazy(() =>
   import('./components/MarketOpenChart').then((module) => ({
     default: module.MarketOpenChart,
@@ -151,15 +146,15 @@ const OneMinuteMarketChart = lazy(() =>
 )
 
 function App() {
-  const [timeframe, setTimeframe] = useState<Timeframe>('15m')
   const [maximizedPanel, setMaximizedPanel] = useState<PanelId | null>(null)
-  const [selectedTickers, setSelectedTickers] = useState<Set<string>>(
-    () => new Set(),
-  )
-  const [hoveredTicker, setHoveredTicker] = useState<string | null>(null)
-  const { data, error, isLoading } = useSWR<MarketDataResponse>(
-    MARKET_DATA_URL,
-    fetchMarketData,
+  const [dataProvider, setDataProvider] = useState<DataProvider>('yfinance')
+  const {
+    data: marketOpenSourceData,
+    error: marketOpenError,
+    isLoading: isMarketOpenLoading,
+  } = useSWR<PriceSnapshotResponse>(
+    PROVIDER_ENDPOINTS[dataProvider].marketOpen,
+    (url: string) => fetchPriceSnapshotData(url, 'Market-open market data'),
     {
       refreshInterval: 2000,
       dedupingInterval: 2000,
@@ -170,23 +165,33 @@ function App() {
     data: oneMinuteData,
     error: oneMinuteError,
     isLoading: isOneMinuteLoading,
-  } = useSWR<OneMinuteMarketDataResponse>(
-    ONE_MINUTE_MARKET_DATA_URL,
-    fetchOneMinuteMarketData,
+  } = useSWR<PriceSnapshotResponse>(
+    PROVIDER_ENDPOINTS[dataProvider].oneMinute,
+    (url: string) => fetchPriceSnapshotData(url, 'One-minute market data'),
     {
       refreshInterval: 2000,
       dedupingInterval: 2000,
       errorRetryInterval: 5000,
     },
   )
-  const now = data?.currentTime ?? 0
-  const chartData = createChartSeries(data?.rows ?? [], timeframe, now)
-  const marketOpenData = createMarketOpenSeries(data?.rows ?? [])
-  const emphasizedTickers = new Set(selectedTickers)
-  if (hoveredTicker) {
-    emphasizedTickers.add(hoveredTicker)
-  }
-  const latestPoint = chartData.points.at(-1)
+  const marketOpenData = createMarketOpenSeries(
+    marketOpenSourceData?.rows ?? [],
+    INCLUDE_OUTSIDE_SESSION,
+  )
+  const oneMinuteChartData = createOneMinuteChartSeries(
+    oneMinuteData?.rows ?? [],
+    INCLUDE_OUTSIDE_SESSION,
+  )
+  const hasChartDataError = Boolean(marketOpenError || oneMinuteError)
+  const marketOpenUpdatedTime = formatUpdatedTime(
+    marketOpenSourceData?.rows.at(-1)?.dateTime,
+  )
+  const oneMinuteUpdatedTime = formatUpdatedTime(
+    oneMinuteData?.rows.at(-1)?.dateTime,
+  )
+  const activeProviderLabel =
+    DATA_PROVIDERS.find((provider) => provider.id === dataProvider)?.label ??
+    'yfinance'
 
   useEffect(() => {
     if (!maximizedPanel) {
@@ -242,18 +247,6 @@ function App() {
     setMaximizedPanel((current) => (current === panel ? null : panel))
   }
 
-  function toggleTicker(symbol: string) {
-    setSelectedTickers((current) => {
-      const next = new Set(current)
-      if (next.has(symbol)) {
-        next.delete(symbol)
-      } else {
-        next.add(symbol)
-      }
-      return next
-    })
-  }
-
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -261,14 +254,44 @@ function App() {
           <DashboardIcon name="bars" size={30} />
         </div>
         <h1>Market Dashboard</h1>
-        <span className={`demo-badge${error ? ' has-error' : ''}`}>
-          {error ? 'DATA ERROR' : 'LIVE CSV'}
+        <span
+          className={`demo-badge${hasChartDataError && !USE_MOCK_DATA ? ' has-error' : ''}`}
+        >
+          {USE_MOCK_DATA
+            ? 'MOCK DATA'
+            : hasChartDataError
+            ? 'DATA ERROR'
+            : dataProvider === 'yfinance'
+              ? 'LIVE yfinance'
+              : `LIVE ${dataProvider.toUpperCase()}`}
         </span>
       </header>
 
       <main className="dashboard">
-        <section className="top-grid" aria-label="Market charts">
-          <article
+        <section className="data-source-section" aria-label="Market charts">
+          <div className="provider-tabs" role="group" aria-label="Chart data source">
+            {DATA_PROVIDERS.map((provider) => (
+              <button
+                type="button"
+                key={provider.id}
+                className={
+                  dataProvider === provider.id
+                    ? 'provider-tab is-active'
+                    : 'provider-tab'
+                }
+                aria-pressed={dataProvider === provider.id}
+                onClick={() => {
+                  setDataProvider(provider.id)
+                  setMaximizedPanel(null)
+                }}
+              >
+                {provider.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="top-grid" aria-label={`${activeProviderLabel} charts`}>
+          {/* <article
             className={`panel performance-panel${maximizedPanel === 'performance' ? ' is-maximized' : ''}`}
             data-maximized={maximizedPanel === 'performance' ? 'true' : undefined}
             role={maximizedPanel === 'performance' ? 'dialog' : undefined}
@@ -401,7 +424,7 @@ function App() {
                 </button>
               ))}
             </div>
-          </article>
+          </article> */}
 
           <article
             className={`panel market-open-panel${maximizedPanel === 'chart-2' ? ' is-maximized' : ''}`}
@@ -416,14 +439,9 @@ function App() {
                 <DashboardIcon name="trend" size={23} />
                 <h2 id="market-open-heading">Change Since Market Open</h2>
               </div>
-              {marketOpenData.latestTimestamp !== undefined && (
+              {marketOpenUpdatedTime && (
                 <span className="updated-time">
-                  Updated{' '}
-                  {new Intl.DateTimeFormat('en-US', {
-                    hour: 'numeric',
-                    minute: '2-digit',
-                    second: '2-digit',
-                  }).format(new Date(marketOpenData.latestTimestamp))}
+                  Updated {marketOpenUpdatedTime}
                 </span>
               )}
               <ExpandMark
@@ -446,15 +464,35 @@ function App() {
               <MarketOpenChart data={marketOpenData} />
             </Suspense>
 
-            {error ? (
+            {USE_MOCK_DATA ? (
+              <p
+                className={`data-message${marketOpenError ? ' data-error' : ''}`}
+                role={marketOpenError ? 'alert' : 'status'}
+              >
+                {getMockChartMessage({
+                  error: marketOpenError,
+                  isLoading: isMarketOpenLoading,
+                  hasRows: Boolean(marketOpenSourceData?.rows.length),
+                  hasPoints: marketOpenData.points.length > 0,
+                })}
+              </p>
+            ) : marketOpenError ? (
               <p className="data-message data-error" role="alert">
-                Live data unavailable: {error.message}
+                Live data unavailable: {marketOpenError.message}
               </p>
             ) : marketOpenData.points.length === 0 ? (
               <p className="data-message" role="status">
-                {isLoading
+                {isMarketOpenLoading
                   ? 'Connecting to the local market data API...'
-                  : 'Waiting for market open data...'}
+                  : marketOpenSourceData?.rows.length
+                    ? 'CSV data is updating, but this chart only plots regular-session samples (9:30 AM–4:00 PM ET).'
+                    : 'Waiting for market open data...'}
+              </p>
+            ) : INCLUDE_OUTSIDE_SESSION &&
+              marketOpenData.changeLabel === 'Since First Snapshot %' ? (
+              <p className="data-message" role="status">
+                Outside regular hours: change is measured from the first
+                available snapshot, not market open.
               </p>
             ) : null}
           </article>
@@ -471,6 +509,11 @@ function App() {
                 <DashboardIcon name="trend" size={23} />
                 <h2 id="one-minute-heading">1-Minute Change Since Open</h2>
               </div>
+              {oneMinuteUpdatedTime && (
+                <span className="updated-time">
+                  Updated {oneMinuteUpdatedTime}
+                </span>
+              )}
               <ExpandMark
                 label="1-Minute Change Since Open"
                 expanded={maximizedPanel === 'chart-3'}
@@ -488,21 +531,42 @@ function App() {
                 </div>
               }
             >
-              <OneMinuteMarketChart rows={oneMinuteData?.rows ?? []} />
+              <OneMinuteMarketChart data={oneMinuteChartData} />
             </Suspense>
 
-            {oneMinuteError ? (
+            {USE_MOCK_DATA ? (
+              <p
+                className={`data-message${oneMinuteError ? ' data-error' : ''}`}
+                role={oneMinuteError ? 'alert' : 'status'}
+              >
+                {getMockChartMessage({
+                  error: oneMinuteError,
+                  isLoading: isOneMinuteLoading,
+                  hasRows: Boolean(oneMinuteData?.rows.length),
+                  hasPoints: oneMinuteChartData.points.length > 0,
+                })}
+              </p>
+            ) : oneMinuteError ? (
               <p className="data-message data-error" role="alert">
                 One-minute data unavailable: {oneMinuteError.message}
               </p>
-            ) : isOneMinuteLoading || oneMinuteData?.rows.length === 0 ? (
+            ) : isOneMinuteLoading || oneMinuteChartData.points.length === 0 ? (
               <p className="data-message" role="status">
                 {isOneMinuteLoading
                   ? 'Connecting to the one-minute market data API...'
-                  : 'Waiting for one-minute data...'}
+                  : oneMinuteData?.rows.length
+                    ? 'CSV data is updating, but this chart only plots regular-session samples (9:30 AM–4:00 PM ET).'
+                    : 'Waiting for one-minute data...'}
+              </p>
+            ) : INCLUDE_OUTSIDE_SESSION &&
+              oneMinuteChartData.changeLabel === 'Since First Snapshot %' ? (
+              <p className="data-message" role="status">
+                Outside regular hours: change is measured from the first
+                available snapshot, not market open.
               </p>
             ) : null}
           </article>
+          </div>
         </section>
 
         <section

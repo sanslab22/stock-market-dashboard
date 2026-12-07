@@ -2,6 +2,7 @@ export type Timeframe = '5m' | '15m' | '30m' | '1h'
 
 export interface TickerDefinition {
   symbol: string
+  name: string
   color: string
 }
 
@@ -22,12 +23,12 @@ export interface MarketDataResponse {
 
 export interface OneMinuteMarketRow {
   symbol: string
+  name: string
   dateTime: string
   open: number
-  close: number
 }
 
-export interface OneMinuteMarketDataResponse {
+export interface PriceSnapshotResponse {
   rows: OneMinuteMarketRow[]
 }
 
@@ -144,9 +145,13 @@ function createEmptySeries(changeLabel: string) {
   }
 }
 
-function createTickers(symbols: string[]) {
+function createTickers(
+  symbols: string[],
+  names: ReadonlyMap<string, string> = new Map(),
+) {
   return symbols.map((symbol, index) => ({
     symbol,
+    name: names.get(symbol) ?? symbol,
     color: TICKER_COLORS[index % TICKER_COLORS.length],
   }))
 }
@@ -241,58 +246,93 @@ export function createChartSeries(
   }
 }
 
-export function createMarketOpenSeries(rows: readonly MarketDataRow[]) {
-  const parsedRows = rows.flatMap((row) => {
+type ParsedPriceRow = OneMinuteMarketRow & { timestamp: number }
+
+function parsePriceRows(rows: readonly OneMinuteMarketRow[]) {
+  return rows.flatMap((row): ParsedPriceRow[] => {
     const timestamp = parseTimestamp(row.dateTime)
     if (
       !Number.isFinite(timestamp) ||
-      !Number.isFinite(row.price) ||
-      row.price <= 0
+      !Number.isFinite(row.open) ||
+      row.open <= 0
     ) {
       return []
     }
     return [{ ...row, timestamp }]
   })
+}
 
+function getLatestDateRows(rows: readonly ParsedPriceRow[]) {
+  const sortedRows = [...rows].sort((left, right) => left.timestamp - right.timestamp)
+  const latestRow = sortedRows[sortedRows.length - 1]
+  const latestDate = normalizeDateTime(latestRow.dateTime).slice(0, 10)
+  const sessionStart = getSessionTimestamp(latestRow.dateTime, MARKET_OPEN_HOUR)
+  const sessionClose = getSessionTimestamp(latestRow.dateTime, MARKET_CLOSE_HOUR)
+  const dateRows = sortedRows.filter(
+    (row) => normalizeDateTime(row.dateTime).slice(0, 10) === latestDate,
+  )
+  const sessionRows = dateRows.filter(
+    (row) => row.timestamp >= sessionStart && row.timestamp <= sessionClose,
+  )
+  return { dateRows, sessionRows, sessionStart, sessionClose }
+}
+
+function getBaselineRows(
+  dateRows: readonly ParsedPriceRow[],
+  sessionRows: readonly ParsedPriceRow[],
+  includeOutsideSession: boolean,
+) {
+  const baselines = new Map<string, ParsedPriceRow>()
+  for (const row of sessionRows) {
+    if (!baselines.has(row.symbol)) {
+      baselines.set(row.symbol, row)
+    }
+  }
+  if (includeOutsideSession) {
+    for (const row of dateRows) {
+      if (!baselines.has(row.symbol)) {
+        baselines.set(row.symbol, row)
+      }
+    }
+  }
+  return [...baselines.values()]
+}
+
+export function createMarketOpenSeries(
+  rows: readonly OneMinuteMarketRow[],
+  includeOutsideSession = false,
+) {
+  const parsedRows = parsePriceRows(rows)
   if (parsedRows.length === 0) {
     return createEmptySeries('Since Open %')
   }
 
-  const latestSourceTimestamp = parsedRows.reduce(
-    (latest, row) => Math.max(latest, row.timestamp),
-    Number.NEGATIVE_INFINITY,
+  const { dateRows, sessionRows, sessionStart } = getLatestDateRows(parsedRows)
+  const baselineRows = getBaselineRows(
+    dateRows,
+    sessionRows,
+    includeOutsideSession,
   )
-  const latestSourceDate = new Date(latestSourceTimestamp)
-  const sessionStart = new Date(
-    latestSourceDate.getFullYear(),
-    latestSourceDate.getMonth(),
-    latestSourceDate.getDate(),
-    MARKET_OPEN_HOUR,
-    MARKET_OPEN_MINUTE,
-  ).getTime()
-  const sessionClose = new Date(
-    latestSourceDate.getFullYear(),
-    latestSourceDate.getMonth(),
-    latestSourceDate.getDate(),
-    MARKET_CLOSE_HOUR,
-  ).getTime()
-  const sessionRows = parsedRows
-    .filter((row) => row.timestamp >= sessionStart && row.timestamp <= sessionClose)
-    .sort((left, right) => left.timestamp - right.timestamp)
-  if (sessionRows.length === 0) {
+  const baselineBySymbol = new Map(
+    baselineRows.map((row) => [row.symbol, row]),
+  )
+  const rowsToPlot = includeOutsideSession ? dateRows : sessionRows
+  const plotRows = rowsToPlot.filter(
+    (row) => row.timestamp >= baselineBySymbol.get(row.symbol)!.timestamp,
+  )
+  if (plotRows.length === 0) {
     return createEmptySeries('Since Open %')
   }
 
-  const openingPrices = new Map<string, number>()
-  for (const row of sessionRows) {
-    if (!openingPrices.has(row.symbol)) {
-      openingPrices.set(row.symbol, row.price)
-    }
-  }
-
+  const openingPrices = new Map(
+    baselineRows.map((row) => [row.symbol, row.open]),
+  )
+  const tickerNames = new Map(
+    baselineRows.map((row) => [row.symbol, row.name]),
+  )
   const pointsByTimestamp = new Map<number, ChartPoint>()
   const pricesByTimestamp = new Map<number, Record<string, number>>()
-  for (const row of sessionRows) {
+  for (const row of plotRows) {
     const openingPrice = openingPrices.get(row.symbol)
     if (openingPrice === undefined) {
       continue
@@ -303,27 +343,37 @@ export function createMarketOpenSeries(rows: readonly MarketDataRow[]) {
       point = { timestamp: row.timestamp }
       pointsByTimestamp.set(row.timestamp, point)
     }
-    point[row.symbol] = ((row.price - openingPrice) / openingPrice) * 100
+    point[row.symbol] = ((row.open - openingPrice) / openingPrice) * 100
 
     let prices = pricesByTimestamp.get(row.timestamp)
     if (!prices) {
       prices = {}
       pricesByTimestamp.set(row.timestamp, prices)
     }
-    prices[row.symbol] = row.price
+    prices[row.symbol] = row.open
   }
 
-  const latestTimestamp = sessionRows[sessionRows.length - 1].timestamp
+  const latestTimestamp = plotRows[plotRows.length - 1].timestamp
+  const firstBaselineTimestamp = Math.min(
+    ...baselineRows.map((row) => row.timestamp),
+  )
+  const domainStart =
+    includeOutsideSession && sessionRows.length === 0
+      ? firstBaselineTimestamp
+      : sessionStart
   const elapsedMs = Math.max(
     MINIMUM_MARKET_OPEN_WINDOW_MS,
-    latestTimestamp - sessionStart,
+    latestTimestamp - domainStart,
   )
-  const windowEnd = Math.min(
-    sessionStart + elapsedMs * 1.25,
-    sessionStart + MARKET_SESSION_DURATION_MS,
-  )
-  const timeDomain: [number, number] = [sessionStart, windowEnd]
-  const visibleDuration = windowEnd - sessionStart
+  const proposedWindowEnd = domainStart + elapsedMs * 1.25
+  const windowEnd = includeOutsideSession
+    ? proposedWindowEnd
+    : Math.min(
+        proposedWindowEnd,
+        sessionStart + MARKET_SESSION_DURATION_MS,
+      )
+  const timeDomain: [number, number] = [domainStart, windowEnd]
+  const visibleDuration = windowEnd - domainStart
   const tickIntervalMs =
     visibleDuration <= 8 * 60_000
       ? 30_000
@@ -338,98 +388,106 @@ export function createMarketOpenSeries(rows: readonly MarketDataRow[]) {
               : 30 * 60_000
 
   return {
-    points: [...pointsByTimestamp.values()],
+    points: [...pointsByTimestamp.values()].sort(
+      (left, right) => left.timestamp - right.timestamp,
+    ),
     pricesByTimestamp,
-    tickers: createTickers([...openingPrices.keys()].sort()),
+    tickers: createTickers([...openingPrices.keys()].sort(), tickerNames),
     latestTimestamp,
     timeDomain,
-    timeTicks: createTimeTicks(sessionStart, windowEnd, tickIntervalMs),
-    changeLabel: 'Since Open %',
+    timeTicks: createTimeTicks(domainStart, windowEnd, tickIntervalMs),
+    changeLabel:
+      includeOutsideSession && sessionRows.length === 0
+        ? 'Since First Snapshot %'
+        : 'Since Open %',
   }
 }
 
 export function createOneMinuteChartSeries(
   rows: readonly OneMinuteMarketRow[],
+  includeOutsideSession = false,
 ) {
-  const parsedRows = rows.flatMap((row) => {
-    const timestamp = parseTimestamp(row.dateTime)
-    if (
-      !Number.isFinite(timestamp) ||
-      !Number.isFinite(row.open) ||
-      row.open <= 0 ||
-      !Number.isFinite(row.close) ||
-      row.close <= 0
-    ) {
-      return []
-    }
-    return [{ ...row, timestamp }]
-  })
-
+  const parsedRows = parsePriceRows(rows)
   if (parsedRows.length === 0) {
     return createEmptySeries('Since Open %')
   }
 
-  parsedRows.sort((left, right) => left.timestamp - right.timestamp)
-  const firstRow = parsedRows[0]
-  const sessionStart = getSessionTimestamp(firstRow.dateTime, MARKET_OPEN_HOUR)
-  const sessionClose = getSessionTimestamp(firstRow.dateTime, MARKET_CLOSE_HOUR)
-  const sessionRows = parsedRows.filter(
-    (row) => row.timestamp >= sessionStart && row.timestamp < sessionClose,
+  const { dateRows, sessionRows, sessionStart, sessionClose } =
+    getLatestDateRows(parsedRows)
+  const baselineRows = getBaselineRows(
+    dateRows,
+    sessionRows,
+    includeOutsideSession,
   )
-  if (sessionRows.length === 0) {
+  const baselineBySymbol = new Map(
+    baselineRows.map((row) => [row.symbol, row]),
+  )
+  const openingPrices = new Map(
+    baselineRows.map((row) => [row.symbol, row.open]),
+  )
+  const tickerNames = new Map(
+    baselineRows.map((row) => [row.symbol, row.name]),
+  )
+  const rowsToPlot = includeOutsideSession ? dateRows : sessionRows
+  const plotRows = rowsToPlot.filter(
+    (row) => row.timestamp >= baselineBySymbol.get(row.symbol)!.timestamp,
+  )
+  if (plotRows.length === 0) {
     return createEmptySeries('Since Open %')
-  }
-
-  const openingPrices = new Map<string, number>()
-  for (const row of sessionRows) {
-    if (!openingPrices.has(row.symbol)) {
-      openingPrices.set(row.symbol, row.open)
-    }
   }
 
   const pointsByTimestamp = new Map<number, ChartPoint>()
   const pricesByTimestamp = new Map<number, Record<string, number>>()
-  const openingPoint: ChartPoint = { timestamp: sessionStart }
+  const firstBaselineTimestamp = Math.min(
+    ...baselineRows.map((row) => row.timestamp),
+  )
+  const domainStart =
+    includeOutsideSession && sessionRows.length === 0
+      ? firstBaselineTimestamp
+      : sessionStart
+  const openingPoint: ChartPoint = { timestamp: domainStart }
   const openingPricesBySymbol: Record<string, number> = {}
-  for (const [symbol, price] of openingPrices) {
-    openingPoint[symbol] = 0
-    openingPricesBySymbol[symbol] = price
+  for (const row of baselineRows) {
+    openingPoint[row.symbol] = 0
+    openingPricesBySymbol[row.symbol] = row.open
   }
-  pointsByTimestamp.set(sessionStart, openingPoint)
-  pricesByTimestamp.set(sessionStart, openingPricesBySymbol)
+  pointsByTimestamp.set(domainStart, openingPoint)
+  pricesByTimestamp.set(domainStart, openingPricesBySymbol)
 
-  for (const row of sessionRows) {
+  for (const row of plotRows) {
     const openingPrice = openingPrices.get(row.symbol)
     if (openingPrice === undefined) {
       continue
     }
 
-    const timestamp = Math.min(row.timestamp + 60_000, sessionClose)
+    const timestamp = row.timestamp
     let point = pointsByTimestamp.get(timestamp)
     if (!point) {
       point = { timestamp }
       pointsByTimestamp.set(timestamp, point)
     }
-    point[row.symbol] = ((row.close - openingPrice) / openingPrice) * 100
+    point[row.symbol] = ((row.open - openingPrice) / openingPrice) * 100
 
     let prices = pricesByTimestamp.get(timestamp)
     if (!prices) {
       prices = {}
       pricesByTimestamp.set(timestamp, prices)
     }
-    prices[row.symbol] = row.close
+    prices[row.symbol] = row.open
   }
 
   const symbols = [...openingPrices.keys()].sort()
-  const latestBar = sessionRows[sessionRows.length - 1]
-  const latestTimestamp = Math.min(latestBar.timestamp + 60_000, sessionClose)
+  const latestTimestamp = plotRows[plotRows.length - 1].timestamp
   const elapsedMs = Math.max(
     MINIMUM_MARKET_OPEN_WINDOW_MS,
-    latestTimestamp - sessionStart,
+    latestTimestamp - domainStart,
   )
-  const windowEnd = Math.min(sessionStart + elapsedMs * 1.25, sessionClose)
-  const timeDomain: [number, number] = [sessionStart, windowEnd]
-  const visibleDuration = windowEnd - sessionStart
+  const proposedWindowEnd = domainStart + elapsedMs * 1.25
+  const windowEnd = includeOutsideSession
+    ? proposedWindowEnd
+    : Math.min(proposedWindowEnd, sessionClose)
+  const timeDomain: [number, number] = [domainStart, windowEnd]
+  const visibleDuration = windowEnd - domainStart
   const tickIntervalMs =
     visibleDuration <= 12 * 60_000
       ? 60_000
@@ -444,12 +502,17 @@ export function createOneMinuteChartSeries(
               : 30 * 60_000
 
   return {
-    points: [...pointsByTimestamp.values()],
+    points: [...pointsByTimestamp.values()].sort(
+      (left, right) => left.timestamp - right.timestamp,
+    ),
     pricesByTimestamp,
-    tickers: createTickers(symbols),
+    tickers: createTickers(symbols, tickerNames),
     latestTimestamp,
     timeDomain,
-    timeTicks: createTimeTicks(sessionStart, windowEnd, tickIntervalMs),
-    changeLabel: 'Since Open %',
+    timeTicks: createTimeTicks(domainStart, windowEnd, tickIntervalMs),
+    changeLabel:
+      includeOutsideSession && sessionRows.length === 0
+        ? 'Since First Snapshot %'
+        : 'Since Open %',
   }
 }

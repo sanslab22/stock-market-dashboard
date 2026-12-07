@@ -1,21 +1,19 @@
-import { useMemo, useState } from 'react'
-import {
-  createOneMinuteChartSeries,
-  type OneMinuteMarketRow,
-} from '../data/marketData'
+import { useState } from 'react'
+import { createOneMinuteChartSeries } from '../data/marketData'
 import { PerformanceChart } from './PerformanceChart'
 
+type OneMinuteChartData = ReturnType<typeof createOneMinuteChartSeries>
+
 interface OneMinuteMarketChartProps {
-  rows: readonly OneMinuteMarketRow[]
+  data: OneMinuteChartData
 }
 
-export function OneMinuteMarketChart({ rows }: OneMinuteMarketChartProps) {
+export function OneMinuteMarketChart({ data }: OneMinuteMarketChartProps) {
   const [hoveredTicker, setHoveredTicker] = useState<string | null>(null)
-  const chartData = useMemo(() => createOneMinuteChartSeries(rows), [rows])
-  const activeTickers = useMemo(
-    () => (hoveredTicker ? new Set([hoveredTicker]) : new Set<string>()),
-    [hoveredTicker],
-  )
+  const chartData = data
+  const activeTickers = hoveredTicker
+    ? new Set([hoveredTicker])
+    : new Set<string>()
 
   return (
     <>

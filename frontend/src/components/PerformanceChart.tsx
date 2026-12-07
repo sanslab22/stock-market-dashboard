@@ -2,7 +2,6 @@ import {
   CartesianGrid,
   Line,
   LineChart,
-  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -39,6 +38,7 @@ interface PriceTooltipProps {
   changeLabel: string
   chartHeight: number
   valueDomain: [number, number]
+  tickers: readonly TickerDefinition[]
   onTickerHover: (symbol: string | null) => void
 }
 
@@ -64,6 +64,7 @@ function PriceTooltip({
   changeLabel,
   chartHeight,
   valueDomain,
+  tickers,
   onTickerHover,
 }: PriceTooltipProps) {
   const quote =
@@ -86,15 +87,20 @@ function PriceTooltip({
     return null
   }
 
+  const symbol = String(quote.name)
+  const ticker = tickers.find((item) => item.symbol === symbol)
   const dateTime = new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    second: '2-digit',
+    timeZone: 'America/New_York',
+    timeZoneName: 'short',
   }).format(new Date(Number(label)))
   const prices = pricesByTimestamp.get(Number(label))
-  const price = prices?.[String(quote.name)]
+  const price = prices?.[symbol]
 
   return (
     <div className="chart-tooltip" role="status">
@@ -108,8 +114,12 @@ function PriceTooltip({
               style={{ backgroundColor: quote.color }}
               aria-hidden="true"
             />
-            {quote.name}
+            {symbol}
           </strong>
+        </div>
+        <div className="tooltip-row">
+          <span>Company:</span>
+          <strong className="tooltip-company">{ticker?.name ?? symbol}</strong>
         </div>
         <div className="tooltip-row">
           <span>Price:</span>
@@ -264,22 +274,6 @@ export function PerformanceChart({
           data={data}
           margin={{ top: 24, right: 12, bottom: 4, left: 0 }}
         >
-          {nowTimestamp !== undefined &&
-            data.length > 0 &&
-            timeDomain !== undefined && (
-              <ReferenceArea
-                x1={nowTimestamp}
-                x2={timeDomain[1]}
-                fill="#2a3d5a"
-                fillOpacity={0.28}
-                label={{
-                  value: 'Buffer +25%',
-                  position: 'insideTopRight',
-                  fill: '#829ab9',
-                  fontSize: 10,
-                }}
-              />
-            )}
           <CartesianGrid
             stroke="#16263b"
             strokeDasharray="0"
@@ -317,6 +311,7 @@ export function PerformanceChart({
               fill: '#b7c8df',
               fontSize: 11,
               dx: 8,
+              textAnchor: 'middle',
             }}
           />
           <Tooltip
@@ -327,6 +322,7 @@ export function PerformanceChart({
                 changeLabel={changeLabel}
                 chartHeight={chartHeight}
                 valueDomain={valueDomain}
+                tickers={tickers}
                 onTickerHover={onTickerHover}
               />
             }

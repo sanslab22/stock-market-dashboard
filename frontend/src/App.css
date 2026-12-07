@@ -52,6 +52,52 @@
   padding: 12px;
 }
 
+.data-source-section {
+  display: grid;
+  gap: 12px;
+}
+
+.provider-tabs {
+  align-items: center;
+  background: #0c192b;
+  border: 1px solid #132944;
+  border-radius: 999px;
+  display: flex;
+  gap: 3px;
+  justify-self: start;
+  padding: 3px;
+}
+
+.provider-tab {
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  color: #d6e1f1;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 8px 16px;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.provider-tab:hover {
+  background: #142a45;
+}
+
+.provider-tab.is-active {
+  background: #087df0;
+  box-shadow: 0 4px 12px rgba(0, 116, 255, 0.26);
+  color: #ffffff;
+}
+
+.provider-tab:focus-visible {
+  outline: 2px solid #a2d4ff;
+  outline-offset: 2px;
+}
+
 .top-grid {
   display: grid;
   gap: 16px;
@@ -96,6 +142,10 @@
 .minute-chart-panel,
 .placeholder-panel {
   min-height: 436px;
+}
+
+.minute-chart-panel {
+  grid-column: 2 / -1;
 }
 
 .panel-header {
@@ -267,11 +317,10 @@
   font-size: 11px;
   gap: 7px;
   padding: 3px 0;
-  white-space: nowrap;
 }
 
 .tooltip-row {
-  align-items: center;
+  align-items: flex-start;
   display: flex;
   justify-content: space-between;
   gap: 22px;
@@ -281,6 +330,12 @@
   align-items: center;
   display: inline-flex;
   gap: 6px;
+}
+
+.tooltip-company {
+  flex: 1;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .tooltip-dot {
@@ -428,6 +483,10 @@
 
   .performance-panel {
     grid-column: 1 / -1;
+  }
+
+  .minute-chart-panel {
+    grid-column: auto;
   }
 }
 
