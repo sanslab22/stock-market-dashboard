@@ -353,7 +353,9 @@ export function createMarketOpenSeries(
     prices[row.symbol] = row.open
   }
 
-  const latestTimestamp = plotRows[plotRows.length - 1].timestamp
+  const latestTimestamp = Math.max(
+    ...plotRows.map((row) => row.timestamp),
+  )
   const firstBaselineTimestamp = Math.min(
     ...baselineRows.map((row) => row.timestamp),
   )
@@ -477,7 +479,9 @@ export function createOneMinuteChartSeries(
   }
 
   const symbols = [...openingPrices.keys()].sort()
-  const latestTimestamp = plotRows[plotRows.length - 1].timestamp
+  const latestTimestamp = Math.max(
+    ...plotRows.map((row) => row.timestamp),
+  )
   const elapsedMs = Math.max(
     MINIMUM_MARKET_OPEN_WINDOW_MS,
     latestTimestamp - domainStart,

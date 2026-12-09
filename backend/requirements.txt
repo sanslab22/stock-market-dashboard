@@ -3,3 +3,4 @@ playwright>=1.40,<2
 alpaca-py>=0.40,<1
 python-dotenv>=1.0,<2
 websocket-client>=1.8,<2
+robin-stocks>=3,<4

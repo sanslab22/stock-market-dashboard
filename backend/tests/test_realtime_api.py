@@ -121,6 +121,70 @@ class ManufacturerMarketDataTests(unittest.TestCase):
             ],
         )
 
+    def test_reads_robinhood_snapshots_in_live_and_mock_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "mock-robinhood-data.csv"
+            with csv_path.open("w", encoding="utf-8", newline="") as csv_file:
+                writer = csv.DictWriter(
+                    csv_file,
+                    fieldnames=[
+                        "DateTime",
+                        "Symbol",
+                        "Price",
+                        "Bid",
+                        "Ask",
+                        "PreviousClose",
+                        "Change",
+                        "ChangePercent",
+                        "UpdatedAt",
+                    ],
+                )
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "DateTime": "2026-12-04T09:31:00-05:00",
+                        "Symbol": "QNT",
+                        "Price": "53.78",
+                        "Bid": "53.77",
+                        "Ask": "53.79",
+                        "PreviousClose": "53.00",
+                        "Change": "0.78",
+                        "ChangePercent": "1.47",
+                        "UpdatedAt": "2026-12-04T14:31:00+00:00",
+                    }
+                )
+
+            with patch.object(
+                realtime_api,
+                "load_ticker_names",
+                return_value={"QNT": "Quanta Services"},
+            ):
+                rows = realtime_api.read_provider_rows(
+                    csv_path,
+                    "Price",
+                    provider="robinhood",
+                )
+
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "symbol": "QNT",
+                    "name": "Quanta Services",
+                    "dateTime": "2026-12-04T09:31:00-05:00",
+                    "price": 53.78,
+                    "open": 53.78,
+                    "lastPrice": 53.78,
+                    "bid": 53.77,
+                    "ask": 53.79,
+                    "previousClose": 53.0,
+                    "change": 0.78,
+                    "changePercent": 1.47,
+                    "updatedAt": "2026-12-04T14:31:00+00:00",
+                }
+            ],
+        )
+
 
 class ApiStartupTests(unittest.TestCase):
     def test_mock_api_starts_only_the_generated_mock_stream(self):
@@ -149,6 +213,9 @@ class ApiStartupTests(unittest.TestCase):
         server = Mock()
         server.serve_forever.side_effect = KeyboardInterrupt
         processes = [Mock() for _ in realtime_api.FETCH_SCRIPTS]
+        processes[0].stdout = io.StringIO(
+            f"{realtime_api.ROBINHOOD_PASSWORD_SUBMITTED}\n"
+        )
         for process in processes:
             process.poll.return_value = None
 
@@ -164,9 +231,17 @@ class ApiStartupTests(unittest.TestCase):
         ):
             realtime_api.main()
 
+        robinhood = next(
+            script for script in realtime_api.FETCH_SCRIPTS
+            if script[0] == "Robinhood"
+        )
+        expected_scripts = (
+            robinhood,
+            *(script for script in realtime_api.FETCH_SCRIPTS if script != robinhood),
+        )
         self.assertEqual(
             [call.args[0] for call in popen.call_args_list],
-            [command for _, command in realtime_api.FETCH_SCRIPTS],
+            [command for _, command in expected_scripts],
         )
         self.assertTrue(all(call.kwargs["cwd"] == realtime_api.REPO_DIR for call in popen.call_args_list))
         for process in processes:

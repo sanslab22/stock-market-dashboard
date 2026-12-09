@@ -129,7 +129,7 @@ class ProviderMockDataTests(unittest.TestCase):
             ticker_filter.write_text('{"symbols":["LLY"]}\n', encoding="utf-8")
             unrelated_file = output_dir / "other.csv"
             unrelated_file.write_text("keep this\n", encoding="utf-8")
-            for provider in ("yfinance", "alpaca", "finhub"):
+            for provider in ("yfinance", "alpaca", "finhub", "robinhood"):
                 for suffix in ("", "-1min"):
                     (output_dir / f"mock-{provider}-data{suffix}.csv").write_text(
                         "old data\n",
@@ -150,14 +150,18 @@ class ProviderMockDataTests(unittest.TestCase):
                 fields = (
                     stream_provider_mock_data.YFINANCE_FIELDS
                     if provider == "yfinance"
-                    else stream_provider_mock_data.TRADE_FIELDS
+                    else (
+                        stream_provider_mock_data.ROBINHOOD_FIELDS
+                        if provider == "robinhood"
+                        else stream_provider_mock_data.TRADE_FIELDS
+                    )
                 )
                 for suffix in ("", "-1min"):
                     path = output_dir / f"mock-{provider}-data{suffix}.csv"
                     with path.open(encoding="utf-8-sig", newline="") as csv_file:
                         self.assertEqual(list(csv.reader(csv_file)), [fields])
 
-    def test_generated_snapshot_appends_all_six_provider_files(self):
+    def test_generated_snapshot_appends_all_provider_files(self):
         tickers = stream_provider_mock_data.load_tickers()
         timestamp = datetime(2026, 12, 6, 10, 0, tzinfo=EASTERN)
         snapshot = stream_provider_mock_data.make_snapshot(
@@ -183,11 +187,15 @@ class ProviderMockDataTests(unittest.TestCase):
                 include_minute=False,
             )
 
-            for provider in ("yfinance", "alpaca", "finhub"):
+            for provider in ("yfinance", "alpaca", "finhub", "robinhood"):
                 fields = (
                     stream_provider_mock_data.YFINANCE_FIELDS
                     if provider == "yfinance"
-                    else stream_provider_mock_data.TRADE_FIELDS
+                    else (
+                        stream_provider_mock_data.ROBINHOOD_FIELDS
+                        if provider == "robinhood"
+                        else stream_provider_mock_data.TRADE_FIELDS
+                    )
                 )
                 ten_second_path = output_dir / f"mock-{provider}-data.csv"
                 minute_path = output_dir / f"mock-{provider}-data-1min.csv"

@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
+import logging
 
 import websocket
 from dotenv import load_dotenv
@@ -23,6 +24,19 @@ REFRESH_SECONDS = 10
 RECONNECT_SECONDS = 5
 BASE_URL = "wss://ws.finnhub.io"
 CSV_FIELDS = ["DateTime", "Symbol", "Open"]
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+LOG_FILE = DATA_DIR / "finnhub.log"
+
+logging.basicConfig(
+    filename=LOG_FILE,
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s: %(message)s",
+    encoding="utf-8",
+)
+
+logger = logging.getLogger(__name__)
 
 load_dotenv(ENV_FILE)
 
@@ -105,29 +119,44 @@ def current_snapshot() -> list[dict[str, str | float]]:
 
 
 def on_open(ws) -> None:
+    logger.info("Connected to Finnhub WebSocket.")
+
     print("Connected to Finnhub WebSocket.", flush=True)
+
     for symbol in tickers:
-        ws.send(json.dumps({"type": "subscribe", "symbol": symbol}))
+        ws.send(json.dumps({
+            "type": "subscribe",
+            "symbol": symbol,
+        }))
+
+    logger.info("Subscribed to %s symbols.", len(tickers))
 
 
 def on_message(_ws, message: str) -> None:
     try:
         response = json.loads(message)
-    except json.JSONDecodeError as error:
-        print(f"Invalid Finnhub message: {error}", file=sys.stderr, flush=True)
+
+    except json.JSONDecodeError:
+        logger.exception("Invalid Finnhub WebSocket message.")
         return
 
     if response.get("type") == "error":
+        logger.error("Finnhub API error: %s", response)
         print(f"Finnhub error: {response}", file=sys.stderr, flush=True)
         return
+
     if response.get("type") != "trade":
         return
 
+    received = 0
+
     with data_lock:
         for trade in response.get("data", []):
+
             symbol = trade.get("s")
             price = trade.get("p")
             timestamp_ms = trade.get("t")
+
             if (
                 symbol in prices
                 and isinstance(price, (int, float))
@@ -135,18 +164,32 @@ def on_message(_ws, message: str) -> None:
             ):
                 prices[symbol]["last_price"] = price
                 prices[symbol]["trade_time"] = timestamp_ms
+                received += 1
+
+    if received:
+        logger.debug("Received %s trade updates.", received)
 
 
 def on_error(_ws, error) -> None:
-    print(f"Finnhub WebSocket error: {error}", file=sys.stderr, flush=True)
+    logger.error("Finnhub WebSocket error: %s", error)
+    print(
+        f"Finnhub WebSocket error: {error}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def on_close(_ws, close_status_code, close_msg) -> None:
+    logger.warning(
+        "Finnhub WebSocket disconnected. Code: %s, Message: %s",
+        close_status_code,
+        close_msg,
+    )
+
     print(
         f"Finnhub WebSocket disconnected ({close_status_code}): {close_msg}",
         flush=True,
     )
-
 
 def websocket_worker(api_key: str) -> None:
     global ws_app
@@ -161,8 +204,17 @@ def websocket_worker(api_key: str) -> None:
         )
         ws_app.run_forever(ping_interval=20, ping_timeout=10)
         if not stop_event.is_set():
-            print(f"Reconnecting to Finnhub in {RECONNECT_SECONDS} seconds.", flush=True)
-            stop_event.wait(RECONNECT_SECONDS)
+            logger.warning(
+                "Finnhub disconnected. Reconnecting in %s seconds.",
+                RECONNECT_SECONDS,
+            )
+
+            print(
+                f"Reconnecting to Finnhub in {RECONNECT_SECONDS} seconds.",
+                flush=True,
+            )
+
+    stop_event.wait(RECONNECT_SECONDS)
 
 
 def stop_on_sigterm(_signum, _frame) -> None:
@@ -178,6 +230,9 @@ def main() -> None:
         )
 
     tickers = load_tickers()
+    logger.info("Starting Finnhub data collector.")
+    logger.info("Loaded %s ticker symbols: %s", len(tickers), tickers)
+
     prices.update(
         {
             symbol: {"last_price": None, "trade_time": None}
@@ -190,6 +245,9 @@ def main() -> None:
     ensure_csv_header(ten_second_path)
     ensure_csv_header(one_minute_path)
 
+    logger.info("Created 10-second CSV: %s", ten_second_path)
+    logger.info("Created 1-minute CSV: %s", one_minute_path)
+
     signal.signal(signal.SIGTERM, stop_on_sigterm)
     worker = threading.Thread(
         target=websocket_worker,
@@ -197,6 +255,7 @@ def main() -> None:
         daemon=True,
     )
     worker.start()
+    logger.info("Finnhub WebSocket worker started.")
     print(
         f"Finnhub stream started for {len(tickers)} symbols; "
         f"writing snapshots to {DATA_DIR}.",
@@ -208,23 +267,40 @@ def main() -> None:
         while not stop_event.wait(REFRESH_SECONDS):
             rows = current_snapshot()
             if not rows:
+                logger.warning("No Finnhub trades received yet.")
                 print("Finnhub has not delivered any trades yet.", flush=True)
                 continue
 
             append_snapshot(ten_second_path, rows)
+            logger.info(
+                "Saved %s trade snapshots to 10-second CSV.",
+                len(rows),
+            )
             minute_bucket = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
             if minute_bucket != last_minute_bucket:
                 append_snapshot(one_minute_path, rows)
+                logger.info(
+                    "Saved %s trade snapshots to 1-minute CSV.",
+                    len(rows),
+                )
                 last_minute_bucket = minute_bucket
             print(f"Saved {len(rows)} Finnhub trade snapshots.", flush=True)
     except KeyboardInterrupt:
+        logger.info("Finnhub collector stopped by user.")
         print("\nStopping Finnhub stream.", flush=True)
+
     finally:
         stop_event.set()
+
         if ws_app is not None:
             ws_app.close()
-        worker.join(timeout=5)
 
+        worker.join(timeout=5)
+        logger.info("Finnhub collector shutdown completed.")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        logger.exception("Finnhub application terminated.")
+        sys.exit(1)

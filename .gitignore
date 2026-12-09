@@ -7,4 +7,8 @@ __pycache__
 .vite
 backend/tests/__pycache__
 backend/data
+<<<<<<< HEAD
 stock-market-dashboard-venv
+=======
+backend/__pycache__
+>>>>>>> f5675b8 (Add Robinhood as a data provider and a new tab)

@@ -14,7 +14,8 @@ const USE_MOCK_DATA = import.meta.env.VITE_USE_MOCK_DATA === '1'
 const DATA_PROVIDERS = [
   { id: 'yfinance', label: 'yfinance' },
   { id: 'alpaca', label: 'Alpaca' },
-  { id: 'finhub', label: 'Finhub' },
+  { id: 'finnhub', label: 'Finnhub' },
+  { id: 'robinhood', label: 'Robinhood' },
 ] as const
 type DataProvider = (typeof DATA_PROVIDERS)[number]['id']
 type PanelId = 'chart-2' | 'chart-3' | 'portfolio'
@@ -30,9 +31,13 @@ const PROVIDER_ENDPOINTS: Record<
     marketOpen: '/api/alpaca/market-open',
     oneMinute: '/api/alpaca/one-minute',
   },
-  finhub: {
-    marketOpen: '/api/finhub/market-open',
-    oneMinute: '/api/finhub/one-minute',
+  finnhub: {
+    marketOpen: '/api/finnhub/market-open',
+    oneMinute: '/api/finnhub/one-minute',
+  },
+  robinhood: {
+    marketOpen: '/api/robinhood/market-open',
+    oneMinute: '/api/robinhood/one-minute',
   },
 }
 
@@ -191,7 +196,7 @@ function App() {
   )
   const activeProviderLabel =
     DATA_PROVIDERS.find((provider) => provider.id === dataProvider)?.label ??
-    'yfinance'
+    'Yahoo Finance'
 
   useEffect(() => {
     if (!maximizedPanel) {

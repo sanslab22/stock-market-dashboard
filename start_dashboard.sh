@@ -56,6 +56,17 @@ wait_for_port_free() {
   done
 }
 
+wait_for_port_listening() {
+  port=$1
+  while ! lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do
+    if ! kill -0 "$api_pid" 2>/dev/null; then
+      echo "The market data API exited before becoming ready." >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 assert_port_free 8010
 assert_port_free 5173
 
@@ -86,15 +97,20 @@ trap 'exit 143' TERM
 if [ "$mock_mode" -eq 1 ]; then
   "$PYTHON" "$ROOT_DIR/backend/scripts/realtime_api.py" --mock &
 else
-  "$PYTHON" "$ROOT_DIR/backend/scripts/realtime_api.py" &
+  if [ -r /dev/tty ]; then
+    "$PYTHON" "$ROOT_DIR/backend/scripts/realtime_api.py" < /dev/tty &
+  else
+    "$PYTHON" "$ROOT_DIR/backend/scripts/realtime_api.py" &
+  fi
 fi
 api_pid=$!
 
 if [ "$mock_mode" -eq 1 ]; then
   printf 'Dashboard starting with generated provider mock data. Press Ctrl+C to stop backend and frontend.\n'
 else
-  printf 'Dashboard starting with yfinance, Alpaca, and Finnhub. Press Ctrl+C to stop backend and frontend.\n'
+  printf 'Enter the Robinhood password when prompted; the dashboard UI starts after you submit it.\n'
 fi
+wait_for_port_listening 8010
 (
   cd "$ROOT_DIR/frontend"
   export VITE_INCLUDE_OUTSIDE_SESSION=$include_outside_session

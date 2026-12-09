@@ -9,6 +9,8 @@ import sys
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
+from typing import TextIO
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -22,17 +24,21 @@ PROVIDER_DATA_DIRS = {
     "yfinance": YFINANCE_DATA_DIR,
     "alpaca": DATA_DIR / "alpaca",
     "finnhub": DATA_DIR / "finnhub",
+    "robinhood": DATA_DIR / "robinhood",
 }
 MOCK_PROVIDER_FILES = {
     "yfinance": ("mock-yfinance-data.csv", "mock-yfinance-data-1min.csv"),
     "alpaca": ("mock-alpaca-data.csv", "mock-alpaca-data-1min.csv"),
-    "finnhub": ("mock-finhub-data.csv", "mock-finhub-data-1min.csv"),
+    "finnhub": ("mock-finnhub-data.csv", "mock-finnhub-data-1min.csv"),
+    "robinhood": ("mock-robinhood-data.csv", "mock-robinhood-data-1min.csv"),
+
 }
 USE_MOCK_DATA = False
 PROVIDER_VALUE_COLUMNS = {
     "yfinance": "Price",
     "alpaca": "Open",
     "finnhub": "Open",
+    "robinhood": "Price",
 }
 FETCH_SCRIPTS = (
     (
@@ -52,6 +58,11 @@ FETCH_SCRIPTS = (
         "Finnhub",
         [sys.executable, str(BACKEND_DIR / "scripts" / "finnhub_stream.py")],
     ),
+    (
+        "Robinhood",
+        [sys.executable, str(BACKEND_DIR / "scripts" / "robinhood_quotes.py")],
+
+    )
 )
 MOCK_STREAM_COMMAND = [
     sys.executable,
@@ -67,12 +78,10 @@ PROVIDER_ENDPOINTS = {
     "/api/yfinance/one-minute": ("yfinance", "1min"),
     "/api/alpaca/market-open": ("alpaca", "10sec"),
     "/api/alpaca/one-minute": ("alpaca", "1min"),
-    "/api/finhub/market-open": ("finnhub", "10sec"),
-    "/api/finhub/one-minute": ("finnhub", "1min"),
     "/api/finnhub/market-open": ("finnhub", "10sec"),
     "/api/finnhub/one-minute": ("finnhub", "1min"),
-    "/api/manufacturer-market-open": ("yfinance", "10sec"),
-    "/api/manufacturer-one-minute": ("yfinance", "1min"),
+    "/api/robinhood/market-open": ("robinhood", "10sec"),
+    "/api/robinhood/one-minute": ("robinhood", "1min"),
 }
 CHANGE_COLUMNS = {
     "5 Min %": "change5m",
@@ -84,6 +93,7 @@ REQUIRED_COLUMNS = {"Symbol", "Price", "DateTime", *CHANGE_COLUMNS}
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9.^=-]{1,15}$")
 ONE_MINUTE_REQUIRED_COLUMNS = {"Symbol", "Datetime", "Open", "Close"}
 EASTERN = ZoneInfo("America/New_York")
+ROBINHOOD_PASSWORD_SUBMITTED = "ROBINHOOD_PASSWORD_SUBMITTED"
 
 
 def load_ticker_names() -> dict[str, str]:
@@ -129,63 +139,165 @@ def latest_provider_csv_paths(provider: str) -> tuple[Path, Path]:
 
 
 def read_provider_rows(
-    path: Path, value_column: str
-) -> list[dict[str, str | float]]:
+    path: Path, value_column: str, provider: str | None = None
+) -> list[dict[str, str | float | None]]:
     ticker_names = load_ticker_names()
+
     with path.open("r", encoding="utf-8-sig", newline="") as csv_file:
         reader = csv.DictReader(csv_file)
+
         if reader.fieldnames is None:
             raise ValueError("The provider market data CSV is empty.")
 
         required_columns = {"DateTime", "Symbol", value_column}
+
+        # Additional fields for Robinhood.
+        if provider == "robinhood":
+            required_columns.update({
+                "Bid",
+                "Ask",
+                "PreviousClose",
+                "Change",
+                "ChangePercent",
+                "UpdatedAt",
+            })
+
         missing_columns = required_columns.difference(reader.fieldnames)
+
         if missing_columns:
             columns = ", ".join(sorted(missing_columns))
             raise ValueError(
                 f"The provider market data CSV is missing columns: {columns}."
             )
 
-        timestamped_rows: list[
-            tuple[datetime, dict[str, str | float]]
-        ] = []
+        timestamped_rows = []
+
         for line_number, row in enumerate(reader, start=2):
+
             symbol = (row.get("Symbol") or "").strip().upper()
             price_text = (row.get(value_column) or "").strip()
             date_time = (row.get("DateTime") or "").strip()
+
             if not symbol or not date_time or price_text in {"", "--"}:
                 continue
+
             if not SYMBOL_PATTERN.fullmatch(symbol):
-                raise ValueError(f"Invalid ticker symbol on CSV line {line_number}.")
+                raise ValueError(
+                    f"Invalid ticker symbol on CSV line {line_number}."
+                )
 
             try:
                 timestamp = datetime.fromisoformat(date_time)
                 price = float(price_text)
+
             except ValueError as error:
                 raise ValueError(
                     f"Invalid price or DateTime on CSV line {line_number}."
                 ) from error
+
             if timestamp.tzinfo is None:
                 timestamp = timestamp.replace(tzinfo=EASTERN)
+
             timestamp = timestamp.astimezone(EASTERN)
+
             if not math.isfinite(price) or price <= 0:
                 raise ValueError(
                     f"Invalid price on provider market data CSV line {line_number}."
                 )
 
-            timestamped_rows.append(
-                (
-                    timestamp,
-                    {
-                        "symbol": symbol,
-                        "name": ticker_names.get(symbol) or symbol,
-                        "dateTime": timestamp.isoformat(),
-                        "open": price,
-                    },
-                )
-            )
+            api_row: dict[str, str | float | None] = {
+                "symbol": symbol,
+                "name": ticker_names.get(symbol) or symbol,
+                "dateTime": timestamp.isoformat(),
+                "open": price,
+            }
 
-        timestamped_rows.sort(key=lambda item: (item[0], str(item[1]["symbol"])))
+            # Add Robinhood-specific quote information.
+            if provider == "robinhood":
+
+                def optional_float(column):
+                    value = (row.get(column) or "").strip()
+
+                    if not value:
+                        return None
+
+                    try:
+                        number = float(value)
+                    except ValueError as error:
+                        raise ValueError(
+                            f"Invalid {column} on CSV line {line_number}."
+                        ) from error
+
+                    if not math.isfinite(number):
+                        raise ValueError(
+                            f"Invalid {column} on CSV line {line_number}."
+                        )
+
+                    return number
+
+                api_row.update({
+                    "price": price,
+                    "lastPrice": price,
+                    "bid": optional_float("Bid"),
+                    "ask": optional_float("Ask"),
+                    "previousClose": optional_float("PreviousClose"),
+                    "change": optional_float("Change"),
+                    "changePercent": optional_float("ChangePercent"),
+                    "updatedAt": row.get("UpdatedAt") or None,
+                })
+
+            timestamped_rows.append((timestamp, api_row))
+
+        timestamped_rows.sort(
+            key=lambda item: (
+                item[0],
+                str(item[1]["symbol"])
+            )
+        )
+
         return [row for _, row in timestamped_rows]
+
+
+def forward_stream_output(stream: TextIO) -> None:
+    try:
+        for line in stream:
+            print(line, end="", flush=True)
+    finally:
+        stream.close()
+
+
+def start_robinhood_stream(command: list[str]) -> subprocess.Popen[str]:
+    process = subprocess.Popen(
+        command,
+        cwd=REPO_DIR,
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    if process.stdout is None:
+        raise RuntimeError("Could not read Robinhood stream startup output.")
+
+    for line in process.stdout:
+        if line.strip() == ROBINHOOD_PASSWORD_SUBMITTED:
+            print(
+                "Robinhood password entered; continuing dashboard startup.",
+                flush=True,
+            )
+            Thread(
+                target=forward_stream_output,
+                args=(process.stdout,),
+                daemon=True,
+            ).start()
+            return process
+        print(line, end="", flush=True)
+
+    process.stdout.close()
+    print(
+        "Robinhood stream exited before password entry; "
+        "continuing without Robinhood.",
+        flush=True,
+    )
+    return process
 
 
 def read_market_rows() -> list[dict[str, str | float]]:
@@ -323,6 +435,7 @@ class MarketDataHandler(BaseHTTPRequestHandler):
                 rows = read_provider_rows(
                     csv_path,
                     PROVIDER_VALUE_COLUMNS[provider],
+                    provider=provider,
                 )
             except FileNotFoundError as error:
                 self._send_json(503, {"error": str(error)})
@@ -381,8 +494,8 @@ def main(mock_mode: bool = False) -> None:
     global USE_MOCK_DATA
     USE_MOCK_DATA = mock_mode
 
-    server = ThreadingHTTPServer(("127.0.0.1", 8010), MarketDataHandler)
-    stream_processes: list[subprocess.Popen[bytes]] = []
+    server: ThreadingHTTPServer | None = None
+    stream_processes: list[subprocess.Popen[bytes] | subprocess.Popen[str]] = []
 
     def handle_sigterm(_signum, _frame) -> None:
         raise KeyboardInterrupt
@@ -393,17 +506,31 @@ def main(mock_mode: bool = False) -> None:
         startup_scripts = (
             (("generated mock", MOCK_STREAM_COMMAND),)
             if mock_mode
-            else FETCH_SCRIPTS
+            else (
+                next(script for script in FETCH_SCRIPTS if script[0] == "Robinhood"),
+                *(
+                    script
+                    for script in FETCH_SCRIPTS
+                    if script[0] != "Robinhood"
+                ),
+            )
         )
         for name, command in startup_scripts:
-            process = subprocess.Popen(command, cwd=REPO_DIR)
+            process = (
+                start_robinhood_stream(command)
+                if name == "Robinhood"
+                else subprocess.Popen(command, cwd=REPO_DIR)
+            )
             stream_processes.append(process)
             print(f"Started {name} data stream.")
+        server = ThreadingHTTPServer(("127.0.0.1", 8010), MarketDataHandler)
+        print("Serving local market data API at http://127.0.0.1:8010")
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping market data API.")
     finally:
-        server.server_close()
+        if server is not None:
+            server.server_close()
         for process in reversed(stream_processes):
             if process.poll() is not None:
                 continue

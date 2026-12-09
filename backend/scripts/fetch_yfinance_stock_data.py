@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+import logging
 
 import yfinance as yf
 from yfinance import EquityQuery
@@ -19,6 +20,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 TICKER_CONFIG = BACKEND_DIR / "config" / "filterTicker.json"
 DEFAULT_OUTPUT_DIR = BACKEND_DIR / "data" / "yfinance"
 EASTERN = ZoneInfo("America/New_York")
+logger = logging.getLogger("yfinance_collector")
 CSV_FIELDS = [
     "DateTime",
     "Symbol",
@@ -288,10 +290,20 @@ def update_csv(
     if not rows:
         raise RuntimeError("Yahoo Finance returned no quotes for the listed tickers.")
     write_csv(ten_second_output, rows)
+    logger.info(
+        "Saved %s ticker snapshots to %s.",
+        len(rows),
+        ten_second_output,
+    )
 
     minute_bucket = capture_time.strftime("%Y-%m-%d %H:%M %z")
     if last_minute_bucket is None or minute_bucket > last_minute_bucket:
         write_csv(one_minute_output, rows)
+        logger.info(
+            "Saved %s ticker snapshots to %s.",
+            len(rows),
+            one_minute_output,
+        )
         print(
             f"Included snapshot in the 1-minute file {one_minute_output}.",
             flush=True,
@@ -304,19 +316,58 @@ def update_csv(
         f"(fetched {captured_at})",
         flush=True,
     )
+    
     if missing:
+        missing_symbols = ", ".join(sorted(missing))
         print(
-            "No Yahoo Finance screener data for: " + ", ".join(sorted(missing)),
+            "No Yahoo Finance screener data for: " + missing_symbols,
             file=sys.stderr,
             flush=True,
         )
+        logger.warning(
+            "No Yahoo Finance screener data for: %s",
+            missing_symbols,
+        )
+
     return last_minute_bucket
 
+def setup_logging(log_dir: Path) -> logging.Logger:
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    log_file = log_dir / "yfinance.log"
+
+    logging.basicConfig(
+        filename=log_file,
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s: %(message)s",
+        encoding="utf-8",
+        force=True,
+    )
+
+    return logging.getLogger("yfinance_collector")
 
 def main() -> int:
     args = parse_args()
+    log_dir = (
+        args.output.parent
+        if args.output is not None
+        else args.output_dir
+    )
+
+    logger = setup_logging(log_dir)
+
+    logger.info("Starting Yahoo Finance data collector.")
+    logger.info("Ticker configuration: %s", args.tickers)
+    logger.info("Output directory: %s", log_dir)
+    logger.info("Refresh interval: %s seconds", args.interval)
+    
     try:
         symbols = load_symbols(args.tickers)
+        logger.info(
+            "Loaded %s ticker symbols: %s",
+            len(symbols),
+            list(symbols.values()),
+        )
     except (OSError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -355,6 +406,7 @@ def main() -> int:
                 print(f"Refresh failed; will retry: {exc}", file=sys.stderr, flush=True)
             pause(args.interval)
     except KeyboardInterrupt:
+        logger.info("Yahoo Finance collector stopped by user.")
         print("\nStopped.", file=sys.stderr, flush=True)
     except (OSError, RuntimeError, YFException) as exc:
         print(f"Error: {exc}", file=sys.stderr)

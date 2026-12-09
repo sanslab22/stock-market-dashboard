@@ -54,6 +54,15 @@ function Wait-PortFree([int]$Port) {
   throw "Port $Port is still in use after stopping the dashboard."
 }
 
+function Wait-PortListening([int]$Port, $Process) {
+  while (Test-PortFree $Port) {
+    if ($Process.HasExited) {
+      throw "The market data API exited before becoming ready."
+    }
+    Start-Sleep -Seconds 1
+  }
+}
+
 Assert-PortFree 8010
 Assert-PortFree 5173
 
@@ -85,8 +94,9 @@ try {
     Write-Host "Dashboard starting with generated provider mock data. Press Ctrl+C to stop backend and frontend."
   }
   else {
-    Write-Host "Dashboard starting with yfinance, Alpaca, and Finnhub. Press Ctrl+C to stop backend and frontend."
+    Write-Host "Enter the Robinhood password when prompted; the dashboard UI starts after you submit it."
   }
+  Wait-PortListening 8010 $ApiProcess
   if ($IncludeOutsideSession) {
     $env:VITE_INCLUDE_OUTSIDE_SESSION = "1"
   }

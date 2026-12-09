@@ -1,4 +1,4 @@
-"""Generate bounded mock snapshots for the yfinance, Alpaca, and Finnhub CSVs."""
+"""Generate bounded mock snapshots for the supported provider CSVs."""
 
 import argparse
 import csv
@@ -30,6 +30,17 @@ YFINANCE_FIELDS = [
     "52 Wk High",
 ]
 TRADE_FIELDS = ["DateTime", "Symbol", "Open"]
+ROBINHOOD_FIELDS = [
+    "DateTime",
+    "Symbol",
+    "Price",
+    "Bid",
+    "Ask",
+    "PreviousClose",
+    "Change",
+    "ChangePercent",
+    "UpdatedAt",
+]
 EASTERN = ZoneInfo("America/New_York")
 BASE_PRICES = (42.50, 127.25, 318.75, 96.20, 214.50, 73.80)
 
@@ -75,6 +86,7 @@ def make_snapshot(
 ) -> dict[str, list[dict[str, str]]]:
     yfinance_rows = []
     trade_rows = []
+    robinhood_rows = []
     timestamp_et = timestamp.astimezone(EASTERN)
     timestamp_utc = timestamp_et.astimezone(timezone.utc).isoformat()
     yfinance_datetime = timestamp_et.strftime("%Y-%m-%d %H:%M:%S.%f")
@@ -114,8 +126,25 @@ def make_snapshot(
                 "Open": f"{price:.2f}",
             }
         )
+        robinhood_rows.append(
+            {
+                "DateTime": yfinance_datetime,
+                "Symbol": symbol,
+                "Price": f"{price:.2f}",
+                "Bid": f"{max(price - 0.01, 0):.2f}",
+                "Ask": f"{price + 0.01:.2f}",
+                "PreviousClose": f"{base_price:.2f}",
+                "Change": f"{movement:+.2f}",
+                "ChangePercent": f"{change_percent:+.2f}",
+                "UpdatedAt": timestamp_utc,
+            }
+        )
 
-    return {"yfinance": yfinance_rows, "trades": trade_rows}
+    return {
+        "yfinance": yfinance_rows,
+        "trades": trade_rows,
+        "robinhood": robinhood_rows,
+    }
 
 
 def append_rows(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None:
@@ -146,6 +175,8 @@ def reset_mock_files(output_dir: Path) -> None:
         "mock-alpaca-data-1min.csv": TRADE_FIELDS,
         "mock-finhub-data.csv": TRADE_FIELDS,
         "mock-finhub-data-1min.csv": TRADE_FIELDS,
+        "mock-robinhood-data.csv": ROBINHOOD_FIELDS,
+        "mock-robinhood-data-1min.csv": ROBINHOOD_FIELDS,
     }
     output_dir.mkdir(parents=True, exist_ok=True)
     for filename, fields in file_fields.items():
@@ -180,6 +211,11 @@ def write_snapshot(
                 TRADE_FIELDS,
                 snapshot["trades"],
             )
+        append_rows(
+            output_dir / f"mock-robinhood-data{suffix}.csv",
+            ROBINHOOD_FIELDS,
+            snapshot["robinhood"],
+        )
 
 
 def get_due_intervals(
